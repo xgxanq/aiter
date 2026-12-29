@@ -120,6 +120,14 @@ def gemm_a8wfp4(
     stride_asm, stride_ask = x_scales.stride()
     stride_bsn, stride_bsk = w_scales.stride()
 
+    if (M, N, K) == (64, 1280, 8192) and arch_info.get_arch() == "gfx950":
+        llvm_cl_opts = config.get("llvm_cl_opts", "")
+        if isinstance(llvm_cl_opts, str):
+            llvm_cl_opts = ",".join(filter(None, (llvm_cl_opts, "enable-misched=false")))
+        else:
+            llvm_cl_opts = (*llvm_cl_opts, ("enable-misched", "false"))
+        config = {**config, "llvm_cl_opts": llvm_cl_opts}
+
     _gemm_a8wfp4_kernel[grid](
         x,
         w,

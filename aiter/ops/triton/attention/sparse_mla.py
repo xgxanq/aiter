@@ -1160,6 +1160,21 @@ def sparse_mla_fwd(
     xcd_remap = (
         get_num_xcds() if arch == "gfx950" and num_queries < _PREFILL_MIN_ROWS else 0
     )
+    decode_launch_options = {}
+    if (
+        arch == "gfx950"
+        and fmt == "fp8_scalar"
+        and not fp8_dots
+        and not has_extra
+        and num_queries in (1, 8)
+        and num_heads == 16
+        and kv_lora_rank == 512
+        and qk_rope_head_dim == 64
+    ):
+        decode_launch_options["llvm_cl_opts"] = (
+            "amdgpu-preserve-loop-prefetch=true,misched-postra-break-antideps=all"
+        )
+
     grid = (num_queries, grid_splits, heads_blocks)
     _sparse_mla_gfx950[grid](
         q,
@@ -1235,6 +1250,7 @@ def sparse_mla_fwd(
         num_warps=num_warps,
         waves_per_eu=waves_per_eu,
         enable_fp_fusion=True,
+        **decode_launch_options,
     )
 
     if num_splits == 1:
