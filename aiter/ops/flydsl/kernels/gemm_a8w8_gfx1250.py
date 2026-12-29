@@ -440,6 +440,7 @@ def build_gemm_a8w8_task(
     )
     tile_index_type = fx.Int32 if inline_task else Constexpr[int]
 
+    @flyc.jit
     def _run_tile(
         arg_c: fx.Pointer,
         arg_a: fx.Pointer,
@@ -764,7 +765,10 @@ def build_gemm_a8w8_task(
                     # N_BLOCKS is already the real row count.
                     sb_rows = N_BLOCKS if nb_oob is None else nb_oob
                     gSB = _gv(
-                        arg_scale_b, sb_off0, (sb_rows, i32_k // 128), (k64 // 128, 1)
+                        arg_scale_b,
+                        sb_off0,
+                        (sb_rows, i32_k // 128),
+                        (k64 // 128, 1),
                     )
                     atomSB, blkSB = _tdm1(gSB, SB_TDM_SHAPE, SB_LDS_ROW, b_mask)
             return (atomA, blkA, atomB, blkB, atomSA, blkSA, atomSB, blkSB)
@@ -773,7 +777,16 @@ def build_gemm_a8w8_task(
         atomSA, blkSA, atomSB, blkSB = cur_loads[4:]
 
         def _tcopy(
-            w, atom, blk, ptr, tile, box_stride, stage, kt_i32, gate=None, split=False
+            w,
+            atom,
+            blk,
+            ptr,
+            tile,
+            box_stride,
+            stage,
+            kt_i32,
+            gate=None,
+            split=False,
         ):
             """Wave ``w`` loads k-tile ``kt_i32`` of ``atom`` into ``ptr``.
 
@@ -842,7 +855,13 @@ def build_gemm_a8w8_task(
             )
             if const_expr(is_mxscale and not preload):
                 _tcopy_2d(
-                    W_SA, atomSA, blkSA, fx.add_offset(pa, SA_OFF), SA_SHAPE, ktb, gate
+                    W_SA,
+                    atomSA,
+                    blkSA,
+                    fx.add_offset(pa, SA_OFF),
+                    SA_SHAPE,
+                    ktb,
+                    gate,
                 )
                 _tcopy(
                     W_SB,
@@ -1657,8 +1676,11 @@ def build_gemm_a8w8_task(
 
         if const_expr(fuse_quant_out and not fuse_act_mul):
             # gate_up and swiglu both emit one value for each gate/up pair,
-            # so either halves the output width.
+            # so either halves the output width. gate_up reads the pair in
+            # the quant loop below; swiglu staged the activated half-width
+            # tile already, so its LDS groups are 32 columns apart.
             width_divisor = 2 if (gate_up or swiglu) else 1
+            lds_group = 32 * (2 if gate_up else 1)
             GN = tile_n // (32 * width_divisor)
             n32_64 = fx.Int64(i32_n) // 32
             sbase_blk = (
@@ -1906,7 +1928,7 @@ def build_gemm_a8w8_task(
                 j = gidx % GN
                 in_tile = (gidx < TOT) if const_expr(TOT % block != 0) else True
                 if (r < mn_oob) and in_tile:
-                    lrow = fx.Int64(r) * C_LDS_ROW + fx.Int64(j) * 32 * width_divisor
+                    lrow = fx.Int64(r) * C_LDS_ROW + fx.Int64(j) * lds_group
                     if const_expr(gate_up):
                         from aiter.ops.flydsl.kernels.act import (
                             silu_clamped_mul_batch,
@@ -2126,6 +2148,8 @@ def launch_gemm_a8w8(
     b_scale_32x32: Constexpr[bool] = False,
     k_tail: Constexpr[bool] = False,
     arg_scale_out: fx.Pointer = _NULL_SCALE_PTR,
+    arg_psum: fx.Pointer = _NULL_SCALE_PTR,
+    arg_bias: fx.Pointer = _NULL_SCALE_PTR,
     fuse_quant_out: Constexpr[bool] = False,
     k_pipe: Constexpr[int] = 0,
     b_nt: Constexpr[bool] = False,
@@ -2134,8 +2158,6 @@ def launch_gemm_a8w8(
     swiglu_oai: Constexpr[bool] = False,
     fuse_act_mul: Constexpr[bool] = False,
     act_limit: Constexpr[float] = 0.0,
-    arg_psum: fx.Pointer = _NULL_SCALE_PTR,
-    arg_bias: fx.Pointer = _NULL_SCALE_PTR,
     grouped: Constexpr[int] = 0,
     swiglu: Constexpr[bool] = False,
     m_align: Constexpr[int] = 0,
